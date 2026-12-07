@@ -1,47 +1,18 @@
 package repository
 
+const debtColumns = `debt_id, amount, currency, debtor_id, collector_id, status, created_ts, updated_ts, version`
+
 const (
-	kGetDebtsByCollectorId = `
-	SELECT 
-	debt_id,
-    amount,
-    currency, 
-    debtor_id, 
-    collector_id, 
-    status, 
-    created_ts, 
-    updated_ts, 
-    version
-	FROM public.debts
-	WHERE collector_id = $1::BIGINT AND
-	status = 1;
-	`
-	kInsertDebt = `
-	INSERT INTO public.debts 
-	SELECT * FROM jsonb_populate_record(NULL::debts, $1::JSONB)
-	ON CONFLICT DO NOTHING;
-	`
-	kUpdateDebt = `
-	UPDATE public.debts SET (
-	debt_id,
-    amount,
-    currency, 
-    debtor_id, 
-    collector_id, 
-    status, 
-    updated_ts, 
-    version
-	) = (
-	SELECT debt_id,
-    amount,
-    currency, 
-    debtor_id, 
-    collector_id, 
-    status, 
-    NOW(), 
-    version + 1
-	 FROM jsonb_populate_record(NULL::debts, $1::JSONB)
-	)
-	WHERE debt_id = ($1::JSONB->>'debt_id')::TEXT AND version = ($1::JSONB->>'version')::INTEGER;
-	`
+	listDebts = `SELECT ` + debtColumns + ` FROM public.debts
+        WHERE collector_id = $1 AND status = 1 ORDER BY debtor_id`
+	findDebt = `SELECT ` + debtColumns + ` FROM public.debts
+        WHERE collector_id = $1 AND debtor_id = $2 AND status = 1`
+	addDebt = `INSERT INTO public.debts (` + debtColumns + `)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        ON CONFLICT (debtor_id, collector_id, status) WHERE status = 1
+        DO UPDATE SET amount = debts.amount + EXCLUDED.amount,
+                      version = debts.version + 1, updated_ts = now()
+        RETURNING ` + debtColumns
+	closeDebt = `UPDATE public.debts SET status = 2, version = version + 1, updated_ts = now()
+        WHERE collector_id = $1 AND debt_id = $2 AND version = $3 AND status = 1`
 )

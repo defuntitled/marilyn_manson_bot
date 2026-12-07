@@ -1,24 +1,42 @@
 package config
 
 import (
-	"fmt"
+	"errors"
+	"os"
+	"strings"
 
 	"github.com/ilyakaznacheev/cleanenv"
 )
 
 type Config struct {
-	Token         string `yaml:"token"`
-	PoolerTimeout int    `yaml:"pooler_timeout"`
-	PgConnectURL  string `yaml:"pg_connect_string"`
-	LogLevel      string `yaml:"log_level"`
+	Token         string `yaml:"-" env:"TELEGRAM_TOKEN"`
+	PoolerTimeout int    `yaml:"pooler_timeout" env:"POLLER_TIMEOUT"`
+	PgConnectURL  string `yaml:"-" env:"PG_CONNECT_STRING"`
+	LogLevel      string `yaml:"log_level" env:"LOG_LEVEL"`
 }
 
 func NewConfig() (*Config, error) {
-	cfg := &Config{}
+	return readConfig("/config.yaml")
+}
 
-	if err := cleanenv.ReadConfig("/config.yaml", cfg); err != nil {
-		return nil, fmt.Errorf("failed to read config: %w", err)
+func readConfig(path string) (*Config, error) {
+	cfg := &Config{PoolerTimeout: 10, LogLevel: "info"}
+	err := cleanenv.ReadConfig(path, cfg)
+	if errors.Is(err, os.ErrNotExist) {
+		err = cleanenv.ReadEnv(cfg)
+	}
+	if err != nil {
+		return nil, errors.New("invalid bot configuration")
 	}
 
+	if strings.TrimSpace(cfg.Token) == "" {
+		return nil, errors.New("set TELEGRAM_TOKEN in the environment")
+	}
+	if strings.TrimSpace(cfg.PgConnectURL) == "" {
+		return nil, errors.New("set PG_CONNECT_STRING in the environment")
+	}
+	if cfg.PoolerTimeout < 1 || cfg.PoolerTimeout > 50 {
+		return nil, errors.New("poller timeout must be between 1 and 50 seconds")
+	}
 	return cfg, nil
 }

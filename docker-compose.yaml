@@ -1,37 +1,54 @@
-version: '3.5'
+x-postgres-client: &postgres-client
+  PGHOST: bot_postgres
+  PGUSER: ${POSTGRES_USER:-postgres}
+  PGDATABASE: ${POSTGRES_DB:-postgres}
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
 
 services:
   bot_postgres:
-    container_name: bot_pg_db
-    ports:
-      - 5432:5432
+    image: postgres:15-alpine
     environment:
-      
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - bot-pg-data:/var/lib/postgresql/data
-    image: postgres:15-alpine
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 1s
-      timeout: 1s
-      retries: 10
-  
-  bot:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  migrator:
     build:
       context: .
-      dockerfile: ./Dockerfile
-    container_name: bot
-    image: bot
-    volumes:
-      - bot-log:/logs
-    ports:
-      - 8083:8080
+      target: migrator
+    environment:
+      <<: *postgres-client
+      GOOSE_DRIVER: postgres
+      GOOSE_DBSTRING: ${PG_CONNECT_STRING:-sslmode=disable}
+      GOOSE_MIGRATION_DIR: /migrations
+    command: ["up"]
     depends_on:
       bot_postgres:
         condition: service_healthy
 
+  bot:
+    build:
+      context: .
+      target: bot
+    environment:
+      <<: *postgres-client
+      PG_CONNECT_STRING: ${PG_CONNECT_STRING:-sslmode=disable}
+      TELEGRAM_TOKEN:
+    volumes:
+      - bot-log:/logs
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+
 volumes:
   bot-pg-data:
-    name: bot-pg-data
+    name: ${DEBT_VOLUME:-bot-pg-data}
   bot-log:
-    name: bot-log
+    name: ${LOG_VOLUME:-bot-log}
