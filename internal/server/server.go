@@ -1,52 +1,34 @@
 package server
 
 import (
-	"context"
-	"log"
-	conf "marilyn_manson_bot/config"
-	"marilyn_manson_bot/pkg/logger"
-	"marilyn_manson_bot/pkg/postgres"
+	"errors"
 	"time"
 
-	repo "marilyn_manson_bot/internal/repository"
+	"marilyn_manson_bot/config"
+	"marilyn_manson_bot/internal/repository"
+	"marilyn_manson_bot/pkg/logger"
 
 	tele "gopkg.in/telebot.v4"
 )
 
-var (
-	Bot        *tele.Bot
-	Log        logger.Logger
-	Repository repo.DebtRepository
-)
+func New(cfg *config.Config, repo repository.DebtRepository, log logger.Logger) (*tele.Bot, error) {
+	bot, err := tele.NewBot(tele.Settings{
+		Token:  cfg.Token,
+		Poller: &tele.LongPoller{Timeout: time.Duration(cfg.PoolerTimeout) * time.Second},
+		OnError: func(error, tele.Context) {
+			log.Error("Telegram request failed", nil)
+		},
+	})
+	if err != nil {
+		return nil, errors.New("could not initialize Telegram bot; check token and connectivity")
+	}
+	register(bot, handlers{repo: repo, log: log})
+	return bot, nil
+}
 
-func init() {
-	config, err := conf.NewConfig()
-	if err != nil {
-		log.Fatal(err)
+func register(bot *tele.Bot, h handlers) {
+	bot.Handle("/hello", func(c tele.Context) error { return c.Send("Venom!") })
+	for _, command := range []string{"/list", "/add", "/close", "/debt"} {
+		bot.Handle(command, h.command(command))
 	}
-	Log, err = logger.NewLogrusLogger(config.LogLevel)
-	if err != nil {
-		log.Fatal("venom")
-	}
-	pg, err := postgres.New(context.Background(), config.PgConnectURL, postgres.WithLogger(Log))
-	if err != nil {
-		log.Fatal("Cant connect pg")
-	}
-	Repository = repo.NewDebtRepo(pg, Log)
-	pref := tele.Settings{
-		Token:  config.Token,
-		Poller: &tele.LongPoller{Timeout: time.Duration(config.PoolerTimeout) * time.Second},
-	}
-	Bot, err = tele.NewBot(pref)
-	if err != nil {
-		log.Fatal(err)
-		return
-	}
-
-	// add handlers here
-	Bot.Handle("/hello", helloHandler)
-	Bot.Handle("/list", listOfDebts)
-	Bot.Handle("/add", createDebt)
-	Bot.Handle("/close", closeDebt)
-	Bot.Handle("/debt", getDebt)
 }

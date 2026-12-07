@@ -1,4 +1,2 @@
-token: 
 pooler_timeout: 1
-pg_connect_string: 
 log_level: info

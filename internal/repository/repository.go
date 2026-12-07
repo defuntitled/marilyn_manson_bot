@@ -2,95 +2,67 @@ package repository
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+
 	"marilyn_manson_bot/internal/model"
 
-	"marilyn_manson_bot/pkg/logger"
-	"marilyn_manson_bot/pkg/postgres"
-
-	pgx "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var ErrConflict = errors.New("debt changed concurrently")
+
 type DebtRepository interface {
-	GetDebtsByCollector(ctx context.Context, collector int64) ([]model.Debt, error)
-	GetDebtByCollectorAndDebtor(ctx context.Context, collector int64, debtor string) (*model.Debt, error)
-	AddDebt(ctx context.Context, debt *model.Debt) error
-	UpdateDebt(ctx context.Context, debt *model.Debt) error
+	GetDebtsByCollector(context.Context, int64) ([]model.Debt, error)
+	GetDebtByCollectorAndDebtor(context.Context, int64, string) (*model.Debt, error)
+	AddDebt(context.Context, *model.Debt) (*model.Debt, error)
+	CloseDebt(ctx context.Context, collector int64, debtID string, version int) error
 }
 
 type debtRepository struct {
-	cluster *postgres.Postgres
-	logger  logger.Logger
+	pool *pgxpool.Pool
 }
 
-func NewDebtRepo(cluster *postgres.Postgres, logger logger.Logger) *debtRepository {
-	return &debtRepository{
-		cluster: cluster,
-		logger:  logger,
-	}
+func NewDebtRepo(pool *pgxpool.Pool) *debtRepository {
+	return &debtRepository{pool: pool}
 }
 
-func (rep *debtRepository) GetDebtsByCollector(ctx context.Context, collector int64) ([]model.Debt, error) {
-	result, err := rep.cluster.Pool.Query(ctx, kGetDebtsByCollectorId, collector)
+func (r *debtRepository) GetDebtsByCollector(ctx context.Context, collector int64) ([]model.Debt, error) {
+	rows, err := r.pool.Query(ctx, listDebts, collector)
 	if err != nil {
 		return nil, err
 	}
-	defer result.Close()
-	debts, err := pgx.CollectRows(result, pgx.RowToStructByName[model.Debt])
+	return pgx.CollectRows(rows, pgx.RowToStructByName[model.Debt])
+}
+
+func (r *debtRepository) GetDebtByCollectorAndDebtor(ctx context.Context, collector int64, debtor string) (*model.Debt, error) {
+	rows, err := r.pool.Query(ctx, findDebt, collector, debtor)
 	if err != nil {
 		return nil, err
 	}
-	return debts, nil
+	debt, err := pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[model.Debt])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return debt, err
 }
 
-func (rep *debtRepository) AddDebt(ctx context.Context, debt *model.Debt) error {
-	trx, err := rep.cluster.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadWrite})
+func (r *debtRepository) AddDebt(ctx context.Context, d *model.Debt) (*model.Debt, error) {
+	rows, err := r.pool.Query(ctx, addDebt, d.DebtId, d.Amount, d.Currency, d.DebtorId,
+		d.CollectorId, d.Status, d.CreatedTs, d.UpdatedTs, d.Version)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[model.Debt])
+}
+
+func (r *debtRepository) CloseDebt(ctx context.Context, collector int64, debtID string, version int) error {
+	tag, err := r.pool.Exec(ctx, closeDebt, collector, debtID, version)
 	if err != nil {
 		return err
 	}
-	debt_record, err := json.Marshal(debt)
-	if err != nil {
-		return err
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
 	}
-	_, err = trx.Exec(ctx, kInsertDebt, debt_record)
-	if err != nil {
-		trx.Rollback(ctx)
-		return err
-	}
-	trx.Commit(ctx)
 	return nil
-}
-
-func (rep *debtRepository) UpdateDebt(ctx context.Context, debt *model.Debt) error {
-	trx, err := rep.cluster.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadWrite})
-	if err != nil {
-		return err
-	}
-	debt_record, err := json.Marshal(debt)
-	if err != nil {
-		return err
-	}
-	res, err := trx.Exec(ctx, kUpdateDebt, debt_record)
-	if err != nil {
-		trx.Rollback(ctx)
-		return err
-	}
-	if res.RowsAffected() != 1 {
-		return NewOptimisticLockError("Cant update debt due to optimistic lock")
-	}
-	trx.Commit(ctx)
-	return nil
-}
-
-func (rep *debtRepository) GetDebtByCollectorAndDebtor(ctx context.Context, collector int64, debtor string) (*model.Debt, error) {
-	debts, err := rep.GetDebtsByCollector(ctx, collector)
-	if err != nil {
-		return nil, err
-	}
-	for _, debt := range debts {
-		if debt.DebtorId == debtor {
-			return &debt, nil
-		}
-	}
-	return nil, nil
 }

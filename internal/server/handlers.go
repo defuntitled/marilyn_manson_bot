@@ -2,152 +2,130 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"marilyn_manson_bot/internal/model"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
+	"marilyn_manson_bot/internal/model"
+	"marilyn_manson_bot/internal/repository"
+	"marilyn_manson_bot/pkg/logger"
+
+	"github.com/jackc/pgx/v5/pgconn"
 	tele "gopkg.in/telebot.v4"
 )
 
-func helloHandler(c tele.Context) error {
-	return c.Send("Venom!")
+var nickname = regexp.MustCompile(`^@[A-Za-z][A-Za-z0-9_]{0,31}$`)
+
+type handlers struct {
+	repo repository.DebtRepository
+	log  logger.Logger
 }
 
-func listOfDebts(c tele.Context) error {
-	collector := c.Message().Sender.ID
-	if collector != c.Chat().ID {
-		return c.Reply("нельзя юзать в групповых чатах по соображениям приватности")
-	}
-	debts, err := Repository.GetDebtsByCollector(context.Background(), collector)
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
-	}
-	ans := "Должны тебе: \n"
-	for _, debt := range debts {
-		ans += fmt.Sprintf("%v %v %v\n", debt.DebtorId, debt.Amount, debt.Currency)
-	}
-	return c.Reply(ans)
-}
-
-func getDebtor(message string) (debtor string, err error) {
-	data := strings.Split(message, " ")
-	if len(data) < 2 {
-		err = FormatError{"message should contains debtor's nickname"}
-		return
-	}
-	debtor = data[1]
-	return
-}
-
-func getAmount(message string) (amount int, err error) {
-	Log.Info(message, map[string]interface{}{})
-	data := strings.Split(message, " ")
-	if len(data) < 3 {
-		err = FormatError{"message should contains amount"}
-		return
-	}
-	amount, err = strconv.Atoi(data[2])
-	return
-}
-
-func createDebt(c tele.Context) error {
-	Log.Info(c.Text(), map[string]interface{}{})
-	debtor, err := getDebtor(c.Text())
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
-	}
-	amount, err := getAmount(c.Text())
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
-	}
-	Log.Info(fmt.Sprintf("debtor %v, amount %v", debtor, amount), map[string]interface{}{})
-	debt, err := Repository.GetDebtByCollectorAndDebtor(context.Background(), c.Sender().ID, debtor)
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
-	}
-	if debt == nil {
-		new_debt := model.NewDebt(debtor, c.Sender().ID, amount)
-		err = Repository.AddDebt(context.Background(), new_debt)
-		if err != nil {
-			Log.Error("failed to get debts {}", map[string]interface{}{
-				"error": err,
-			})
-			return c.Reply("Venom " + err.Error())
+func parseArgs(command, message string) (string, int, error) {
+	fields := strings.Fields(message)
+	var amount int
+	switch command {
+	case "/list":
+		if len(fields) != 1 {
+			return "", 0, errors.New("Используйте /list без аргументов")
 		}
-	} else {
-		Log.Info("sosal?", map[string]interface{}{})
-		debt.AddAmount(amount)
-		err = Repository.UpdateDebt(context.Background(), debt)
-		if err != nil {
-			Log.Error("failed to update debts {}", map[string]interface{}{
-				"error": err,
-			})
-			return c.Reply("Venom " + err.Error())
+		return "", 0, nil
+	case "/add":
+		if len(fields) != 3 {
+			return "", 0, errors.New("Используйте /add @nickname сумма")
 		}
+		n, err := strconv.ParseUint(fields[2], 10, 31)
+		if err != nil || n == 0 {
+			return "", 0, errors.New("Сумма должна быть целым числом от 1 до 2147483647 RUB")
+		}
+		amount = int(n)
+	case "/debt", "/close":
+		if len(fields) != 2 {
+			return "", 0, fmt.Errorf("Используйте %s @nickname", command)
+		}
+	default:
+		return "", 0, errors.New("Неизвестная команда")
 	}
-	return c.Reply("Записал")
+	if !nickname.MatchString(fields[1]) {
+		return "", 0, errors.New("Укажите @nickname из латинских букв, цифр и _, начиная с буквы")
+	}
+	return strings.ToLower(fields[1]), amount, nil
 }
 
-func closeDebt(c tele.Context) error {
-	debtor, err := getDebtor(c.Text())
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
+func (h handlers) command(command string) tele.HandlerFunc {
+	return func(c tele.Context) error {
+		msg := c.Message()
+		if msg == nil || msg.Chat == nil {
+			return nil
+		}
+		if msg.Chat.Type != tele.ChatPrivate || msg.Sender == nil || msg.Sender.ID <= 0 || msg.Sender.ID != msg.Chat.ID {
+			return c.Reply("Используйте команду в личном чате с ботом")
+		}
+		debtor, amount, err := parseArgs(command, msg.Text)
+		if err != nil {
+			return c.Reply(err.Error())
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		owner := msg.Sender.ID
+		switch command {
+		case "/add":
+			_, err = h.repo.AddDebt(ctx, model.NewDebt(debtor, owner, amount))
+		case "/list":
+			debts, err := h.repo.GetDebtsByCollector(ctx, owner)
+			if err != nil {
+				return h.failure(c, command, err)
+			}
+			if len(debts) == 0 {
+				return c.Reply("Долгов нет")
+			}
+			var list strings.Builder
+			list.WriteString("Должны тебе:\n")
+			for _, d := range debts {
+				line := fmt.Sprintf("%s %d %s\n", d.DebtorId, d.Amount, d.Currency)
+				if list.Len()+len(line) > 4096 {
+					if err := c.Reply(list.String()); err != nil {
+						return err
+					}
+					list.Reset()
+				}
+				list.WriteString(line)
+			}
+			return c.Reply(list.String())
+		case "/debt", "/close":
+			debt, readErr := h.repo.GetDebtByCollectorAndDebtor(ctx, owner, debtor)
+			if readErr != nil {
+				return h.failure(c, command, readErr)
+			}
+			if debt == nil {
+				if command == "/close" {
+					return c.Reply("Нет такого долга")
+				}
+				return c.Reply("Долгов нет")
+			}
+			if command == "/debt" {
+				return c.Reply(fmt.Sprintf("%s тебе должен %d %s", debt.DebtorId, debt.Amount, debt.Currency))
+			}
+			err = h.repo.CloseDebt(ctx, owner, debt.DebtId, debt.Version)
+		}
+		if err != nil {
+			return h.failure(c, command, err)
+		}
+		return c.Reply("Записал")
 	}
-	debt, err := Repository.GetDebtByCollectorAndDebtor(context.Background(), c.Sender().ID, debtor)
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
-	}
-	if debt == nil {
-		return c.Reply("Нет такого долга")
-	}
-	debt.SetPaid()
-	err = Repository.UpdateDebt(context.Background(), debt)
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
-	}
-	return c.Reply("Записал")
 }
 
-func getDebt(c tele.Context) error {
-	debtor, err := getDebtor(c.Text())
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
+func (h handlers) failure(c tele.Context, command string, err error) error {
+	if errors.Is(err, repository.ErrConflict) {
+		return c.Reply("Долг изменился. Проверьте сумму и повторите команду")
 	}
-	debt, err := Repository.GetDebtByCollectorAndDebtor(context.Background(), c.Sender().ID, debtor)
-	if err != nil {
-		Log.Error("failed to get debts {}", map[string]interface{}{
-			"error": err,
-		})
-		return c.Reply("Venom " + err.Error())
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22003" {
+		return c.Reply("Превышен допустимый предел записи долга")
 	}
-	if debt == nil {
-		return c.Reply("Долгов нет")
-	}
-	ans := fmt.Sprintf("%v тебе должен %v %v", debt.DebtorId, debt.Amount, debt.Currency)
-	return c.Reply(ans)
+	h.log.Error("debt operation failed", map[string]interface{}{"command": command})
+	return c.Reply("Не удалось выполнить команду. Проверьте долг через /debt")
 }

@@ -9,9 +9,9 @@ import (
 type DebtStatus int
 
 const (
-	currency = "RUB"
-	active   = iota
-	paid
+	currency            = "RUB"
+	active   DebtStatus = 1
+	paid     DebtStatus = 2
 )
 
 func (ds DebtStatus) String() string {
