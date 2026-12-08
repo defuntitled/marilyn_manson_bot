@@ -16,8 +16,8 @@ import (
 
 func groupMention() *tele.Message {
 	chat := &tele.Chat{Type: tele.ChatSuperGroup, ID: -100}
-	return &tele.Message{ID: 52, ThreadID: 12, Chat: chat, Sender: &tele.User{ID: 42}, Text: "🧾 @BILL_bot", Entities: tele.Entities{{Type: tele.EntityMention, Offset: 3, Length: 9}},
-		ReplyTo: &tele.Message{ID: 51, Chat: chat, ThreadID: 12, Sender: &tele.User{ID: 41}, Photo: &tele.Photo{File: tele.File{FileID: "file-a"}}}}
+	return &tele.Message{ID: 52, TopicMessage: true, ThreadID: 12, Chat: chat, Sender: &tele.User{ID: 42}, Text: "🧾 @BILL_bot", Entities: tele.Entities{{Type: tele.EntityMention, Offset: 3, Length: 9}},
+		ReplyTo: &tele.Message{ID: 51, Chat: chat, TopicMessage: true, ThreadID: 12, Sender: &tele.User{ID: 41}, Photo: &tele.Photo{File: tele.File{FileID: "file-a"}}}}
 }
 
 func TestReceiptSource(t *testing.T) {
@@ -25,12 +25,16 @@ func TestReceiptSource(t *testing.T) {
 		m := groupMention()
 		m.Chat.Type = kind
 		got, ok := receiptSource(m, "bill_bot")
-		if !ok || got.OwnerID != 42 || got.FileID != "file-a" || got.MessageID != 52 || got.ChatID != -100 || got.ThreadID != 12 {
+		if !ok || got.OwnerID != 42 || got.FileID != "file-a" || got.MessageID != 52 || got.PhotoMessageID != 51 || got.ChatID != -100 || got.ThreadID != 12 {
 			t.Fatal(got)
+		}
+		photo := m.ReplyTo
+		direct, ok := receiptSource(photo, "bill_bot")
+		if !ok || direct.OwnerID != 41 || direct.PhotoMessageID != got.PhotoMessageID {
+			t.Fatal(direct)
 		}
 	}
 	for name, edit := range map[string]func(*tele.Message){
-		"photo alone":   func(m *tele.Message) { m.Text = ""; m.Photo = m.ReplyTo.Photo; m.ReplyTo = nil },
 		"no photo":      func(m *tele.Message) { m.ReplyTo.Photo = nil },
 		"other bot":     func(m *tele.Message) { m.Text = "🧾 @CILL_bot" },
 		"similar bot":   func(m *tele.Message) { m.Text += "2"; m.Entities[0].Length++ },
@@ -84,7 +88,7 @@ func TestLongReceiptDelivery(t *testing.T) {
 		if r.Done {
 			break
 		}
-		d.Part = r.NextPart
+		d.Part, d.Offset = r.NextPart, r.NextOffset
 	}
 	var texts []string
 	for i, c := range api.calls {

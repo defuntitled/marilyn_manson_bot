@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	tele "gopkg.in/telebot.v4"
 )
-
-var nickname = regexp.MustCompile(`^@[A-Za-z][A-Za-z0-9_]{0,31}$`)
 
 type handlers struct {
 	repo repository.DebtRepository
@@ -43,17 +40,23 @@ func parseArgs(command, message string) (string, int, error) {
 			return "", 0, errors.New("Сумма должна быть целым числом от 1 до 2147483647 RUB")
 		}
 		amount = int(n)
-	case "/debt", "/close":
+	case "/debt", "/close", "/delete":
 		if len(fields) != 2 {
 			return "", 0, fmt.Errorf("Используйте %s @nickname", command)
 		}
+	case "/delete_confirm":
+		if len(fields) != 2 {
+			return "", 0, errors.New("Используйте /delete_confirm <ID долга>")
+		}
+		return fields[1], 0, nil
 	default:
 		return "", 0, errors.New("Неизвестная команда")
 	}
-	if !nickname.MatchString(fields[1]) {
+	label, ok := model.NormalizeNickname(fields[1])
+	if !ok {
 		return "", 0, errors.New("Укажите @nickname из латинских букв, цифр и _, начиная с буквы")
 	}
-	return strings.ToLower(fields[1]), amount, nil
+	return label, amount, nil
 }
 
 func (h handlers) command(command string) tele.HandlerFunc {
@@ -62,7 +65,8 @@ func (h handlers) command(command string) tele.HandlerFunc {
 		if msg == nil || msg.Chat == nil {
 			return nil
 		}
-		if msg.Chat.Type != tele.ChatPrivate || msg.Sender == nil || msg.Sender.ID <= 0 || msg.Sender.ID != msg.Chat.ID {
+		groupList := command == "/list" && (msg.Chat.Type == tele.ChatGroup || msg.Chat.Type == tele.ChatSuperGroup) && msg.Sender != nil && msg.Sender.ID > 0 && !msg.Sender.IsBot && msg.SenderChat == nil
+		if !groupList && !isPrivateUser(msg) {
 			return c.Reply("Используйте команду в личном чате с ботом")
 		}
 		debtor, amount, err := parseArgs(command, msg.Text)
@@ -76,36 +80,43 @@ func (h handlers) command(command string) tele.HandlerFunc {
 		case "/add":
 			_, err = h.repo.AddDebt(ctx, model.NewDebt(debtor, owner, amount))
 		case "/list":
-			debts, err := h.repo.GetDebtsByCollector(ctx, owner)
+			entries, err := h.repo.ListActive(ctx, owner, msg.Chat.ID)
 			if err != nil {
 				return h.failure(c, command, err)
 			}
-			if len(debts) == 0 {
-				return c.Reply("Долгов нет")
-			}
-			var list strings.Builder
-			list.WriteString("Должны тебе:\n")
-			for _, d := range debts {
-				line := fmt.Sprintf("%s %d %s\n", d.DebtorId, d.Amount, d.Currency)
-				if list.Len()+len(line) > 4096 {
-					if err := c.Reply(list.String()); err != nil {
-						return err
-					}
-					list.Reset()
+			for _, part := range debtListParts(entries) {
+				if msg.ThreadID != 0 && receiptTopic(msg) == 0 {
+					// Context.Reply inherits ordinary reply-chain IDs as forum topics.
+					_, err = c.Bot().Reply(msg, part, tele.ModeHTML)
+				} else {
+					err = c.Reply(part, tele.ModeHTML)
 				}
-				list.WriteString(line)
+				if err != nil {
+					return err
+				}
 			}
-			return c.Reply(list.String())
-		case "/debt", "/close":
+			return nil
+		case "/delete_confirm":
+			err = h.repo.DeleteManual(ctx, owner, debtor)
+			if errors.Is(err, repository.ErrReceiptLinked) {
+				return c.Reply("В долг входит позиция чека. Его можно погасить через /close.")
+			}
+			if err == nil {
+				return c.Reply("Долг удалён")
+			}
+		case "/debt", "/close", "/delete":
 			debt, readErr := h.repo.GetDebtByCollectorAndDebtor(ctx, owner, debtor)
 			if readErr != nil {
 				return h.failure(c, command, readErr)
 			}
 			if debt == nil {
-				if command == "/close" {
+				if command != "/debt" {
 					return c.Reply("Нет такого долга")
 				}
 				return c.Reply("Долгов нет")
+			}
+			if command == "/delete" {
+				return c.Reply(fmt.Sprintf("Удалить долг %s на %d RUB? Подтвердите: /delete_confirm %s", debt.DebtorId, debt.Amount, debt.DeleteReference()))
 			}
 			if command == "/debt" {
 				return c.Reply(fmt.Sprintf("%s тебе должен %d %s", debt.DebtorId, debt.Amount, debt.Currency))
@@ -151,7 +162,7 @@ type receiptReader interface {
 	List(context.Context, int64) ([]model.Receipt, error)
 }
 
-func receiptLookup(repo receiptReader) tele.HandlerFunc {
+func receiptLookup(repo receiptReader, ui receiptUI) tele.HandlerFunc {
 	return func(c tele.Context) error {
 		m := c.Message()
 		if m == nil || m.Chat == nil {
@@ -190,7 +201,7 @@ func receiptLookup(repo receiptReader) tele.HandlerFunc {
 			if r == nil {
 				return c.Reply("Чек не найден.")
 			}
-			parts = receiptText(*r)
+			return ui.reply(c, *r)
 		default:
 			return c.Reply("Используйте /receipt или /receipt <ID чека>")
 		}

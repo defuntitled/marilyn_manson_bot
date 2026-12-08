@@ -13,8 +13,8 @@ import (
 // Delivery holds the fenced reservation for a single Telegram operation.
 type Delivery struct {
 	model.Receipt
-	ReplyID, Part, Attempt int
-	Version                int64
+	ReplyID, Part, Offset, Attempt int
+	Version                        int64
 }
 
 func (d Delivery) IsAck() bool { return d.ReplyID == 0 }
@@ -28,7 +28,7 @@ func (r *Receipts) ClaimDelivery(ctx context.Context) (*Delivery, error) {
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		var d Delivery
 		var state string
-		err := tx.QueryRow(ctx, nextReceiptDelivery).Scan(&d.ID, &d.Status, &d.OwnerID, &d.ChatID, &d.MessageID, &d.ThreadID, &d.ReplyID, &d.Part, &d.Attempt, &d.Version, &state)
+		err := tx.QueryRow(ctx, nextReceiptDelivery).Scan(&d.ID, &d.Status, &d.OwnerID, &d.ChatID, &d.MessageID, &d.ThreadID, &d.Revision, &d.ReplyID, &d.Part, &d.Offset, &d.Attempt, &d.Version, &state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -59,9 +59,9 @@ func (r *Receipts) ClaimDelivery(ctx context.Context) (*Delivery, error) {
 }
 
 type DeliveryResult struct {
-	ReplyID, NextPart int
-	Done, Failed      bool
-	RetryAfter        time.Duration
+	ReplyID, NextPart, NextOffset int
+	Done, Failed                  bool
+	RetryAfter                    time.Duration
 }
 
 func (r *Receipts) FinishDelivery(ctx context.Context, d Delivery, result DeliveryResult) error {
@@ -82,6 +82,6 @@ func (r *Receipts) FinishDelivery(ctx context.Context, d Delivery, result Delive
 		}
 	}
 	_, err := r.pool.Exec(ctx, finishReceiptDelivery,
-		d.ID, d.Version, state, result.ReplyID, result.NextPart, attempts, result.RetryAfter)
+		d.ID, d.Version, state, result.ReplyID, result.NextPart, attempts, result.RetryAfter, result.NextOffset)
 	return err
 }

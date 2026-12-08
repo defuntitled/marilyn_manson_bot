@@ -43,7 +43,10 @@ func fixture(t *testing.T) receiptFixture {
 	}
 	t.Cleanup(pool.Close)
 	f := receiptFixture{t: t, ctx: ctx, pool: pool, store: repository.NewReceipts(pool), owner: int64(uuid.New().ID()) + 100}
-	t.Cleanup(func() { f.exec("DELETE FROM public.receipts WHERE owner_telegram_id IN ($1,$2)", f.owner, f.owner+1) })
+	t.Cleanup(func() {
+		f.exec("DELETE FROM public.receipts WHERE owner_telegram_id IN ($1,$2)", f.owner, f.owner+1)
+		f.exec("DELETE FROM public.debts WHERE collector_id IN ($1,$2)", f.owner, f.owner+1)
+	})
 	return f
 }
 
@@ -290,17 +293,29 @@ func TestReceiptGroupDispatchAndDeliveryRecovery(t *testing.T) {
 	}
 	// Simulate the crash after edit and before recording its success.
 	f.exec("UPDATE public.receipts SET deliver_at=now() WHERE id=$1", id)
-	for i := 0; i < 2; i++ {
-		if worked, err := w.deliver(f.ctx); !worked || err != nil {
-			t.Fatal(worked, err)
+	for i := 0; i < 10; i++ {
+		worked, err := w.deliver(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !worked {
+			break
 		}
 	}
 	if worked, err := w.deliver(f.ctx); worked || err != nil {
 		t.Fatal(worked, err)
 	}
-	if strings.Join(calls, ",") != "sendMessage,editMessageText,editMessageText,sendMessage" {
+	if len(calls) < 4 || strings.Join(calls[:3], ",") != "sendMessage,editMessageText,editMessageText" || strings.Count(strings.Join(calls, ","), "editMessageText") != 2 {
 		t.Fatal(calls)
 	}
+	// A direct delivery of the original photo reuses the mention's receipt.
+	m.ReplyTo.Sender.ID = f.owner + 1
+	bot.ProcessUpdate(tele.Update{ID: 41, Message: m.ReplyTo})
+	if rs, err := f.store.List(f.ctx, f.owner+1); err != nil || len(rs) != 0 {
+		t.Fatal(rs, err)
+	}
+	// A separate photo message with the same file starts a new receipt.
+	m.ReplyTo.ID += 10
 	// Losing the first response cannot trigger another acknowledgement.
 	m.ID++
 	m.Sender.ID++
@@ -413,7 +428,7 @@ func TestGroupFailureAfterAcknowledgement(t *testing.T) {
 	if worked, err := w.deliver(f.ctx); !worked || err != nil {
 		t.Fatal(worked, err)
 	}
-	if len(replies) != 2 || !strings.Contains(replies[0], "Чек принят") || !strings.Contains(replies[1], "не удалось распознать") || strings.Contains(replies[1], "invalid_result") {
+	if len(replies) != 2 || replies[0] != "идет распознавание" || !strings.Contains(replies[1], "не удалось распознать") || strings.Contains(replies[1], "invalid_result") {
 		t.Fatal(replies)
 	}
 }

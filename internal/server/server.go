@@ -28,13 +28,20 @@ func New(cfg *config.Config, repo repository.DebtRepository, log logger.Logger) 
 
 func register(bot *tele.Bot, h handlers) {
 	bot.Handle("/hello", func(c tele.Context) error { return c.Send("Venom!") })
-	for _, command := range []string{"/list", "/add", "/close", "/debt"} {
+	for _, command := range []string{"/list", "/add", "/close", "/debt", "/delete", "/delete_confirm"} {
 		bot.Handle(command, h.command(command))
 	}
 }
 
 func RegisterReceipts(bot *tele.Bot, repo *repository.Receipts, enabled bool) {
-	bot.Handle("/receipt", receiptLookup(repo))
+	ui := botReceiptUI(bot)
+	bot.Handle("/receipt", receiptLookup(repo, ui))
+	bot.Handle("/start", ui.start(repo))
+	bot.Handle("/help", func(c tele.Context) error { return c.Reply(helpText) })
+	bot.Handle(tele.OnCallback, ui.choose(repo))
+	for _, cmd := range []string{"/item", "/cancel"} {
+		bot.Handle(cmd, ui.correct(repo, cmd))
+	}
 	if enabled {
 		handle := receiptSubmit(repo, bot.Me.Username)
 		bot.Handle(tele.OnPhoto, handle)

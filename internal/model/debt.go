@@ -1,10 +1,23 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var nickname = regexp.MustCompile(`^@[A-Za-z][A-Za-z0-9_]{0,31}$`)
+
+func NormalizeNickname(label string) (string, bool) {
+	if !nickname.MatchString(label) {
+		return "", false
+	}
+	return strings.ToLower(label), true
+}
 
 type DebtStatus int
 
@@ -23,6 +36,12 @@ func (ds DebtStatus) String() string {
 	default:
 		return "venom"
 	}
+}
+
+type DebtListEntry struct {
+	Nickname     string
+	Amount       int64
+	Participants []int64
 }
 
 type Debt struct {
@@ -49,6 +68,18 @@ func NewDebt(debtor_id string, collector_id int64, amount int) *Debt {
 		CreatedTs:   time.Now(),
 		UpdatedTs:   time.Now(),
 	}
+}
+
+var simpleDebtID = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
+
+// DeleteReference makes even a legacy free-form TEXT key usable as one
+// Telegram command argument. New UUIDs and short legacy IDs stay readable.
+func (d *Debt) DeleteReference() string {
+	if simpleDebtID.MatchString(d.DebtId) {
+		return d.DebtId
+	}
+	digest := sha256.Sum256([]byte(d.DebtId))
+	return "~" + hex.EncodeToString(digest[:])
 }
 
 func (d *Debt) SetPaid() {

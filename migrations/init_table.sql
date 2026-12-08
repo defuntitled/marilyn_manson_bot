@@ -13,4 +13,4 @@ CREATE TABLE IF NOT EXISTS public.debts (
 CREATE UNIQUE INDEX IF NOT EXISTS debtor_collector_status__idx on public.debts (debtor_id, collector_id, status) WHERE status = 1;
 
 -- Legacy debt bootstrap. Apply Goose migrations afterwards, including
--- 00003_receipts.sql for the receipt tables and transactional queue.
+-- 00003_receipts.sql for the receipt queue and 00004_receipt_claims.sql for item selection.
