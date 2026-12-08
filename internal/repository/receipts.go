@@ -21,7 +21,7 @@ func NewReceipts(pool *pgxpool.Pool) *Receipts { return &Receipts{pool: pool} }
 func (r *Receipts) Submit(ctx context.Context, s model.ReceiptSource) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		id := uuid.NewString()
-		tag, err := tx.Exec(ctx, insertReceipt, id, s.OwnerID, s.ChatID, s.MessageID, s.ThreadID, s.FileID)
+		tag, err := tx.Exec(ctx, insertReceipt, id, s.OwnerID, s.ChatID, s.MessageID, s.ThreadID, s.FileID, s.PhotoMessageID)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
@@ -43,18 +43,43 @@ func (r *Receipts) List(ctx context.Context, owner int64) ([]model.Receipt, erro
 }
 
 func (r *Receipts) Get(ctx context.Context, owner int64, id string) (*model.Receipt, error) {
+	return r.readReceipt(ctx, getOwnerReceipt, id, owner)
+}
+
+// Shared is only called after verifying the private share token.
+func (r *Receipts) Shared(ctx context.Context, id string) (*model.Receipt, error) {
+	return r.readReceipt(ctx, getSharedReceipt, id)
+}
+
+// ForButton reloads the view after a verified callback. Group views belong to
+// their source chat. Signed private views are issued to the owner or via Shared.
+func (r *Receipts) ForButton(ctx context.Context, id string, chat, user int64) (*model.Receipt, error) {
+	return r.readReceipt(ctx, getButtonReceipt, id, chat, user)
+}
+
+func scanReceipt(row pgx.Row) (*model.Receipt, error) {
 	var rec model.Receipt
-	err := r.pool.QueryRow(ctx, getOwnerReceipt, id, owner).Scan(&rec.ID, &rec.Status)
+	err := row.Scan(&rec.ID, &rec.Status, &rec.OwnerID, &rec.ChatID, &rec.ThreadID, &rec.Revision)
+	return &rec, err
+}
+
+func (r *Receipts) readReceipt(ctx context.Context, query string, args ...any) (*model.Receipt, error) {
+	var rec *model.Receipt
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		rec, err = scanReceipt(tx.QueryRow(ctx, query, args...))
+		if err != nil {
+			return err
+		}
+		if rec.Status == "recognized" {
+			rec.Items, err = readItems(ctx, tx, rec.ID)
+		}
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	if rec.Status == "recognized" {
-		rec.Items, err = readItems(ctx, r.pool, id)
-	}
-	return &rec, err
+	return rec, err
 }
 
 type itemQuerier interface {

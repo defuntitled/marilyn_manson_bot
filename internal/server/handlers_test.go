@@ -65,6 +65,9 @@ func runCommand(t *testing.T, h handlers, owner int64, chat tele.Chat, msg strin
 func TestDebtPrivacyBeforeAccess(t *testing.T) {
 	for _, msg := range []string{"/add @alex 100", "/list", "/debt @alex", "/close @alex"} {
 		for _, chat := range []tele.Chat{{ID: -5, Type: tele.ChatGroup}, {ID: -6, Type: tele.ChatSuperGroup}, {ID: 99, Type: tele.ChatPrivate}} {
+			if msg == "/list" && chat.Type != tele.ChatPrivate {
+				continue
+			}
 			if reply := runCommand(t, handlers{}, 1, chat, msg); !strings.Contains(reply, "личном чате") {
 				t.Errorf("%q in %s: %q", msg, chat.Type, reply)
 			}

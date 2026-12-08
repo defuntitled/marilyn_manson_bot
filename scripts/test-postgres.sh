@@ -27,8 +27,25 @@ reject_migration() {
     esac
 }
 
+goose up-to 3
+sql -c "INSERT INTO public.debts VALUES ('old',9,'RUB','@old',17,1,now(),now(),1);
+    INSERT INTO public.receipts(id,owner_telegram_id,chat_id,telegram_message_id,file_id,status)
+    VALUES ('00000000-0000-4000-8000-000000000001',17,17,1,'photo','recognized');
+    INSERT INTO public.receipt_items(receipt_id,position,name,price_minor)
+    VALUES ('00000000-0000-4000-8000-000000000001',1,'Tea',900)"
+tables=$(sql -c "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
 goose up
-expect "SELECT max(version_id) FROM goose_db_version WHERE is_applied" 3
+expect "SELECT max(version_id) FROM goose_db_version WHERE is_applied" 4
+expect "SELECT count(*) FROM pg_tables WHERE schemaname='public'" "$tables"
+expect "SELECT owner_telegram_id, price_minor, revision, debt_id IS NULL, claimed_by_telegram_id IS NULL FROM receipts JOIN receipt_items ON receipt_id=receipts.id" '17|900|1|t|t'
+expect "SELECT amount FROM debts WHERE debt_id='old'" 9
+if sql -c "UPDATE receipt_items SET debt_id='old'" 2>/dev/null; then exit 1; fi
+if sql -c "UPDATE receipt_items SET claimed_by_telegram_id=18,debt_id='missing'" 2>/dev/null; then exit 1; fi
+sql -c "UPDATE receipt_items SET claimed_by_telegram_id=18,debt_id='old'"
+if sql -c "DELETE FROM debts WHERE debt_id='old'" 2>/dev/null; then exit 1; fi
+if goose down 2>/dev/null; then exit 1; fi
+expect "SELECT debt_id FROM receipt_items" old
+sql -c "DELETE FROM receipt_items WHERE debt_id='old'"
 goose down
 goose up
 goose down-to 0

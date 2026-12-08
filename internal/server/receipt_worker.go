@@ -28,10 +28,11 @@ type receiptWorker struct {
 	ocr      recognizer
 	telegram telegramMethods
 	timeout  time.Duration
+	ui       receiptUI
 }
 
 func RunReceiptWorkers(ctx context.Context, store *repository.Receipts, client *ocr.Client, bot *tele.Bot, timeout time.Duration, log logger.Logger) {
-	w := receiptWorker{store, client, bot, timeout}
+	w := receiptWorker{store: store, ocr: client, telegram: bot, timeout: timeout, ui: botReceiptUI(bot)}
 	steps := []func(context.Context) (bool, error){w.deliver}
 	if client != nil {
 		steps = append(steps, w.recognize)
@@ -92,21 +93,19 @@ func (w receiptWorker) deliver(ctx context.Context) (bool, error) {
 }
 
 func (w receiptWorker) publish(d repository.Delivery) repository.DeliveryResult {
-	result := repository.DeliveryResult{ReplyID: d.ReplyID, NextPart: d.Part}
-	var text string
-	var parts []string
-	if d.IsAck() {
-		text = "Чек принят: " + d.ID + "\nПросмотр в личном чате: /receipt " + d.ID
-	} else {
-		parts = receiptText(d.Receipt)
-		if d.Part >= len(parts) {
-			result.Failed = true
-			return result
+	result := repository.DeliveryResult{ReplyID: d.ReplyID, NextPart: d.Part, NextOffset: d.Offset}
+	offset := d.Offset
+	page := receiptPage{text: "идет распознавание"}
+	var parts []receiptPage
+	if !d.IsAck() {
+		if d.Part > 0 && offset == 0 && d.Status == "recognized" {
+			offset = legacyDeliveryOffset(d.Receipt, d.Part)
 		}
-		text = parts[d.Part]
+		parts = w.ui.pagesFrom(d.Receipt, d.ChatID, d.ThreadID, offset, d.Part+1)
+		page = parts[0]
 	}
 	method := "sendMessage"
-	payload := map[string]any{"chat_id": d.ChatID, "text": text}
+	payload := page.payload(d.ChatID)
 	if d.IsEdit() {
 		method = "editMessageText"
 		payload["message_id"] = d.ReplyID
@@ -155,6 +154,7 @@ func (w receiptWorker) publish(d repository.Delivery) repository.DeliveryResult 
 		}
 	}
 	result.NextPart++
-	result.Done = result.NextPart == len(parts)
+	result.NextOffset = offset + len(page.items)
+	result.Done = len(parts) == 1
 	return result
 }
