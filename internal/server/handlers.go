@@ -13,6 +13,7 @@ import (
 	"marilyn_manson_bot/internal/repository"
 	"marilyn_manson_bot/pkg/logger"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	tele "gopkg.in/telebot.v4"
 )
@@ -128,4 +129,76 @@ func (h handlers) failure(c tele.Context, command string, err error) error {
 	}
 	h.log.Error("debt operation failed", map[string]interface{}{"command": command})
 	return c.Reply("Не удалось выполнить команду. Проверьте долг через /debt")
+}
+
+func receiptSubmit(repo *repository.Receipts, username string) tele.HandlerFunc {
+	return func(c tele.Context) error {
+		source, ok := receiptSource(c.Message(), username)
+		if !ok {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := repo.Submit(ctx, source); err != nil {
+			return c.Reply("Не удалось поставить чек в очередь. Попробуйте ещё раз.")
+		}
+		return nil
+	}
+}
+
+type receiptReader interface {
+	Get(context.Context, int64, string) (*model.Receipt, error)
+	List(context.Context, int64) ([]model.Receipt, error)
+}
+
+func receiptLookup(repo receiptReader) tele.HandlerFunc {
+	return func(c tele.Context) error {
+		m := c.Message()
+		if m == nil || m.Chat == nil {
+			return nil
+		}
+		if m.Chat.Type != tele.ChatPrivate || m.Sender == nil || m.Sender.ID != m.Chat.ID {
+			return c.Reply("Просмотр чеков доступен в личном чате с ботом.")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		fields := strings.Fields(m.Text)
+		var parts []string
+		switch len(fields) {
+		case 1:
+			receipts, err := repo.List(ctx, m.Sender.ID)
+			if err != nil {
+				return c.Reply("Не удалось получить список чеков.")
+			}
+			if len(receipts) == 0 {
+				return c.Reply("Чеков пока нет.")
+			}
+			var lines []string
+			for _, r := range receipts {
+				lines = append(lines, r.ID+" · "+receiptStatus(r.Status))
+			}
+			parts = messageParts(lines)
+		case 2:
+			id, err := uuid.Parse(fields[1])
+			if err != nil {
+				return c.Reply("Используйте /receipt <ID чека>")
+			}
+			r, err := repo.Get(ctx, m.Sender.ID, id.String())
+			if err != nil {
+				return c.Reply("Не удалось получить чек.")
+			}
+			if r == nil {
+				return c.Reply("Чек не найден.")
+			}
+			parts = receiptText(*r)
+		default:
+			return c.Reply("Используйте /receipt или /receipt <ID чека>")
+		}
+		for _, p := range parts {
+			if err := c.Reply(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }

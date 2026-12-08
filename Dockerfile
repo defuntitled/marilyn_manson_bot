@@ -19,5 +19,6 @@ RUN CGO_ENABLED=0 go build -o /bin/app ./cmd
 
 FROM scratch AS bot
 COPY --from=builder /bin/app /app
+COPY config/config.yaml /config.yaml
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 ENTRYPOINT ["/app"]

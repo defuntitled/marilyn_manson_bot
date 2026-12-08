@@ -45,3 +45,23 @@ func TestSecretsFromEnvironmentOnly(t *testing.T) {
 		t.Fatal("expected polling timeout and log level from YAML")
 	}
 }
+
+func TestOCRSettingsOnlyFromYAML(t *testing.T) {
+	t.Setenv("TELEGRAM_TOKEN", "test")
+	t.Setenv("PG_CONNECT_STRING", "dbname=test")
+	for _, k := range []string{"OCR_BASE_URL", "OCR_POLL_INTERVAL", "OCR_REQUEST_TIMEOUT", "OCR_ATTEMPT_TIMEOUT"} {
+		t.Setenv(k, "invalid")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("ocr_base_url: http://localhost:8000\nocr_poll_interval: 1s\nocr_request_timeout: 2s\nocr_attempt_timeout: 5s\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := readConfig(path)
+	if err != nil || cfg.OCRBaseURL != "http://localhost:8000" || cfg.OCRPollInterval.String() != "1s" || cfg.OCRRequestTimeout.String() != "2s" || cfg.OCRAttemptTimeout.String() != "5s" {
+		t.Fatalf("unexpected OCR configuration: %v", err)
+	}
+	cfg, err = readConfig(filepath.Join(t.TempDir(), "missing"))
+	if err != nil || cfg.OCRBaseURL != "" {
+		t.Fatal("OCR must be disabled when YAML is missing")
+	}
+}

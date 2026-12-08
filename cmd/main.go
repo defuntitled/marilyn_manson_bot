@@ -12,6 +12,7 @@ import (
 	"marilyn_manson_bot/internal/repository"
 	"marilyn_manson_bot/internal/server"
 	"marilyn_manson_bot/pkg/logger"
+	"marilyn_manson_bot/pkg/ocr"
 	"marilyn_manson_bot/pkg/postgres"
 )
 
@@ -41,6 +42,19 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	receipts := repository.NewReceipts(pg)
+	server.RegisterReceipts(bot, receipts, cfg.OCRBaseURL != "")
+	var client *ocr.Client
+	if cfg.OCRBaseURL != "" {
+		client = ocr.New(cfg.OCRBaseURL, cfg.OCRPollInterval, cfg.OCRRequestTimeout)
+	}
+	workerCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.RunReceiptWorkers(workerCtx, receipts, client, bot, cfg.OCRAttemptTimeout, botLog)
+	}()
+	defer func() { stop(); <-done }()
 	go func() {
 		<-ctx.Done()
 		bot.Stop()

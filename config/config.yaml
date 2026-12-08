@@ -1,2 +1,8 @@
-pooler_timeout: 1
+pooler_timeout: 10
 log_level: info
+
+# Set the URL after testing a receipt from this bot.
+ocr_base_url: "http://127.0.0.1:8000"
+ocr_poll_interval: 2s
+ocr_request_timeout: 15s
+ocr_attempt_timeout: 10m
