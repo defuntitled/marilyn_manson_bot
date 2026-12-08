@@ -28,7 +28,7 @@ reject_migration() {
 }
 
 goose up
-expect "SELECT max(version_id) FROM goose_db_version WHERE is_applied" 2
+expect "SELECT max(version_id) FROM goose_db_version WHERE is_applied" 3
 goose down
 goose up
 goose down-to 0

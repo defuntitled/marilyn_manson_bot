@@ -42,6 +42,7 @@ services:
       PG_CONNECT_STRING: ${PG_CONNECT_STRING:-sslmode=disable}
       TELEGRAM_TOKEN:
     volumes:
+      - ./config/config.yaml:/config.yaml:ro
       - bot-log:/logs
     depends_on:
       migrator:

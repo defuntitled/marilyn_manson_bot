@@ -1,0 +1,15 @@
+services:
+  bot_postgres:
+    ports:
+      - "127.0.0.1:55432:5432"
+
+  migrator:
+    environment:
+      GOOSE_DBSTRING: sslmode=disable
+
+  bot:
+    network_mode: host
+    environment:
+      PGHOST: 127.0.0.1
+      PGPORT: "55432"
+      PG_CONNECT_STRING: sslmode=disable

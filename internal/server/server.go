@@ -32,3 +32,12 @@ func register(bot *tele.Bot, h handlers) {
 		bot.Handle(command, h.command(command))
 	}
 }
+
+func RegisterReceipts(bot *tele.Bot, repo *repository.Receipts, enabled bool) {
+	bot.Handle("/receipt", receiptLookup(repo))
+	if enabled {
+		handle := receiptSubmit(repo, bot.Me.Username)
+		bot.Handle(tele.OnPhoto, handle)
+		bot.Handle(tele.OnReply, handle)
+	}
+}

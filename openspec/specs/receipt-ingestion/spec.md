@@ -1,10 +1,10 @@
-# Spec Delta
+# receipt-ingestion Specification
 
 ## Purpose
 
 Бот распознаёт фото чеков из личного чата и по упоминанию в группах, куда он уже добавлен. Инициатору доступен сохранённый чек, а группа видит результат своего запроса.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Receipt submission
 
@@ -58,6 +58,12 @@
 ### Requirement: Existing OCR API compatibility
 
 Бот SHALL распознавать чек через существующие маршруты внешнего OCR. Для интеграции достаточно сервиса в том виде, в котором он предоставляет `GET /run_task` и `GET /get_bill`.
+
+Адрес сервиса, интервал опроса, таймаут HTTP-запроса и срок попытки бот SHALL читать только из `config.yaml`.
+
+#### Scenario: OCR is disabled in YAML
+- **WHEN** адрес сервиса в YAML пуст, даже если в окружении задан `OCR_BASE_URL`
+- **THEN** бот пропускает новые фото, продолжает доставку сохранённых результатов и предоставляет владельцу доступ к его чекам через `/receipt`
 
 #### Scenario: Poll until the result is ready
 - **WHEN** на `GET /run_task?file_id=…` сервис возвращает `200` с JSON-строкой `"0"`, а на `GET /get_bill?task_id=0` отвечает `202 "Processing.."`
