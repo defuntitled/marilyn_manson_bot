@@ -44,6 +44,11 @@ type DebtListEntry struct {
 	Participants []int64
 }
 
+type CreditorBalance struct {
+	CollectorID int64
+	Amount      int64
+}
+
 type Debt struct {
 	DebtId      string     `db:"debt_id" json:"debt_id"`
 	Amount      int        `db:"amount" json:"amount"`

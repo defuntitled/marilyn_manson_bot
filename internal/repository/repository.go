@@ -18,6 +18,7 @@ var ErrReceiptLinked = errors.New("debt contains receipt items")
 
 type DebtRepository interface {
 	ListActive(context.Context, int64, int64) ([]model.DebtListEntry, error)
+	ListOwed(ctx context.Context, debtorID int64, nickname string) ([]model.CreditorBalance, error)
 	DeleteManual(context.Context, int64, string) error
 	GetDebtsByCollector(context.Context, int64) ([]model.Debt, error)
 	GetDebtByCollectorAndDebtor(context.Context, int64, string) (*model.Debt, error)
@@ -78,6 +79,14 @@ func (r *debtRepository) ListActive(ctx context.Context, owner, chat int64) ([]m
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[model.DebtListEntry])
+}
+
+func (r *debtRepository) ListOwed(ctx context.Context, debtorID int64, nickname string) ([]model.CreditorBalance, error) {
+	rows, err := r.pool.Query(ctx, listOwed, debtorID, nickname)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[model.CreditorBalance])
 }
 
 func (r *debtRepository) DeleteManual(ctx context.Context, owner int64, id string) error {

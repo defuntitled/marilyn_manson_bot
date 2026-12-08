@@ -26,9 +26,9 @@ func parseArgs(command, message string) (string, int, error) {
 	fields := strings.Fields(message)
 	var amount int
 	switch command {
-	case "/list":
+	case "/list", "/owe":
 		if len(fields) != 1 {
-			return "", 0, errors.New("Используйте /list без аргументов")
+			return "", 0, fmt.Errorf("Используйте %s без аргументов", command)
 		}
 		return "", 0, nil
 	case "/add":
@@ -67,7 +67,7 @@ func (h handlers) command(command string) tele.HandlerFunc {
 		}
 		groupList := command == "/list" && (msg.Chat.Type == tele.ChatGroup || msg.Chat.Type == tele.ChatSuperGroup) && msg.Sender != nil && msg.Sender.ID > 0 && !msg.Sender.IsBot && msg.SenderChat == nil
 		if !groupList && !isPrivateUser(msg) {
-			return c.Reply("Используйте команду в личном чате с ботом")
+			return replyInMessageThread(c, "Используйте команду в личном чате с ботом")
 		}
 		debtor, amount, err := parseArgs(command, msg.Text)
 		if err != nil {
@@ -82,32 +82,17 @@ func (h handlers) command(command string) tele.HandlerFunc {
 		case "/list":
 			entries, err := h.repo.ListActive(ctx, owner, msg.Chat.ID)
 			if err != nil {
-				return h.failure(c, command, err)
+				return c.Reply(h.failureMessage(command, err))
 			}
-			for _, part := range debtListParts(entries) {
-				if msg.ThreadID != 0 && receiptTopic(msg) == 0 {
-					// Context.Reply inherits ordinary reply-chain IDs as forum topics.
-					_, err = c.Bot().Reply(msg, part, tele.ModeHTML)
-				} else {
-					err = c.Reply(part, tele.ModeHTML)
-				}
-				if err != nil {
-					return err
-				}
-			}
-			return nil
+			return sendDebtList(c, "Должны тебе:", entries)
+		case "/owe":
+			return h.listOwed(ctx, c)
 		case "/delete_confirm":
-			err = h.repo.DeleteManual(ctx, owner, debtor)
-			if errors.Is(err, repository.ErrReceiptLinked) {
-				return c.Reply("В долг входит позиция чека. Его можно погасить через /close.")
-			}
-			if err == nil {
-				return c.Reply("Долг удалён")
-			}
+			return c.Reply(h.deleteResult(h.repo.DeleteManual(ctx, owner, debtor)))
 		case "/debt", "/close", "/delete":
 			debt, readErr := h.repo.GetDebtByCollectorAndDebtor(ctx, owner, debtor)
 			if readErr != nil {
-				return h.failure(c, command, readErr)
+				return c.Reply(h.failureMessage(command, readErr))
 			}
 			if debt == nil {
 				if command != "/debt" {
@@ -116,7 +101,9 @@ func (h handlers) command(command string) tele.HandlerFunc {
 				return c.Reply("Долгов нет")
 			}
 			if command == "/delete" {
-				return c.Reply(fmt.Sprintf("Удалить долг %s на %d RUB? Подтвердите: /delete_confirm %s", debt.DebtorId, debt.Amount, debt.DeleteReference()))
+				menu := &tele.ReplyMarkup{}
+				menu.Inline(menu.Row(confirmDeleteButton))
+				return c.Reply(fmt.Sprintf("Удалить долг %s на %d RUB?%s%s", debt.DebtorId, debt.Amount, deleteConfirmation, debt.DeleteReference()), menu)
 			}
 			if command == "/debt" {
 				return c.Reply(fmt.Sprintf("%s тебе должен %d %s", debt.DebtorId, debt.Amount, debt.Currency))
@@ -124,22 +111,82 @@ func (h handlers) command(command string) tele.HandlerFunc {
 			err = h.repo.CloseDebt(ctx, owner, debt.DebtId, debt.Version)
 		}
 		if err != nil {
-			return h.failure(c, command, err)
+			return c.Reply(h.failureMessage(command, err))
 		}
 		return c.Reply("Записал")
 	}
 }
 
-func (h handlers) failure(c tele.Context, command string, err error) error {
+func (h handlers) listOwed(ctx context.Context, c tele.Context) error {
+	user := c.Message().Sender
+	nickname, _ := model.NormalizeNickname("@" + user.Username)
+	balances, err := h.repo.ListOwed(ctx, user.ID, nickname)
+	if err != nil {
+		h.log.Error("debt operation failed", map[string]interface{}{"command": "/owe"})
+		return c.Reply("Не удалось получить список долгов. Попробуйте ещё раз.")
+	}
+	heading := "Вы должны:"
+	if nickname == "" {
+		const note = "Для поиска ручных долгов нужен публичный @username."
+		if len(balances) == 0 {
+			return c.Reply("По чекам долгов нет. " + note)
+		}
+		heading = note + "\nПо чекам вы должны:"
+	}
+	entries := creditorEntries(ctx, balances, c.Bot().ChatByID)
+	return sendDebtList(c, heading, entries)
+}
+
+const deleteConfirmation = " Подтвердите: /delete_confirm "
+
+var confirmDeleteButton = tele.Btn{Unique: "confirm_delete", Text: "Подтвердить удаление"}
+
+func (h handlers) confirmDelete(c tele.Context, botID int64) error {
+	cb := c.Callback()
+	if cb == nil {
+		return nil
+	}
+	m := cb.Message
+	if cb.Sender == nil || cb.Sender.IsBot || m == nil || m.Chat == nil || m.Chat.Type != tele.ChatPrivate || m.Chat.ID != cb.Sender.ID ||
+		m.Sender == nil || m.Sender.ID != botID || m.Origin != nil || m.IsForwarded() {
+		return c.RespondText("Кнопка недоступна")
+	}
+	// Read the reference from our confirmation message. Legacy references can
+	// exceed Telegram's 64-byte callback data limit.
+	_, ref, ok := strings.Cut(m.Text, deleteConfirmation)
+	if !ok || !strings.HasPrefix(m.Text, "Удалить долг ") || ref == "" {
+		return c.RespondText("Кнопка недоступна")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := h.repo.DeleteManual(ctx, cb.Sender.ID, ref)
+	result := h.deleteResult(err)
+	if err != nil {
+		return c.RespondText(result)
+	}
+	return errors.Join(c.RespondText(result), c.Edit(result))
+}
+
+func (h handlers) deleteResult(err error) string {
+	if errors.Is(err, repository.ErrReceiptLinked) {
+		return "В долг входит позиция чека. Его можно погасить через /close."
+	}
+	if err != nil {
+		return h.failureMessage("/delete_confirm", err)
+	}
+	return "Долг удалён"
+}
+
+func (h handlers) failureMessage(command string, err error) string {
 	if errors.Is(err, repository.ErrConflict) {
-		return c.Reply("Долг изменился. Проверьте сумму и повторите команду")
+		return "Долг изменился. Проверьте сумму и повторите команду"
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "22003" {
-		return c.Reply("Превышен допустимый предел записи долга")
+		return "Превышен допустимый предел записи долга"
 	}
 	h.log.Error("debt operation failed", map[string]interface{}{"command": command})
-	return c.Reply("Не удалось выполнить команду. Проверьте долг через /debt")
+	return "Не удалось выполнить команду. Проверьте долг через /debt"
 }
 
 func receiptSubmit(repo *repository.Receipts, username string) tele.HandlerFunc {

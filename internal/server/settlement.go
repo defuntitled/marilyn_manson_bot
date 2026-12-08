@@ -19,7 +19,8 @@ import (
 
 const helpText = `Отправьте фото чека. Выберите свою позицию под результатом. Для личного чека перешлите участникам сообщение со ссылкой.
 
-/list — все ваши активные долги в ЛС, в группе — начисления по чекам этой группы.
+/list — кто должен вам. В группе видны начисления по чекам этой группы.
+/owe — кому и сколько должны вы. Доступно в ЛС.
 /add @nickname 100 — записать 100 RUB.
 /debt @nickname — узнать сумму.
 /close @nickname — погасить долг.
@@ -41,7 +42,7 @@ func (ui receiptUI) start(repo *repository.Receipts) tele.HandlerFunc {
 		}
 		args := strings.Fields(m.Text)
 		if len(args) == 1 {
-			return c.Reply(helpText)
+			return ui.showCommandMenu(c)
 		}
 		if !isPrivateUser(m) || len(args) != 2 {
 			return c.Reply("Откройте ссылку на чек в личном чате с ботом.")

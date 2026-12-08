@@ -2,9 +2,59 @@ package repository
 
 import (
 	"errors"
-	"marilyn_manson_bot/internal/model"
+	"slices"
 	"testing"
+
+	"github.com/google/uuid"
+	"marilyn_manson_bot/internal/model"
 )
+
+func TestListOwed(t *testing.T) {
+	first, second, debtor := claims(t), claims(t), claims(t)
+	repo := NewDebtRepo(first.pool)
+	username := "u" + uuid.NewString()[:8]
+	label := "@" + username
+	claim := func(f claimFixture, user int64, nick string, amount int64) {
+		t.Helper()
+		id, items := f.receipt(t, -f.owner, amount*100)
+		if err := f.receipts.ChooseItem(f.ctx, id, items[0], 1, user, nick); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(collector int64, amount int) {
+		t.Helper()
+		if _, err := repo.AddDebt(first.ctx, model.NewDebt(label, collector, amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(user int64, nick string, want ...model.CreditorBalance) {
+		t.Helper()
+		got, err := repo.ListOwed(first.ctx, user, nick)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("got %+v (%v), want %+v", got, err, want)
+		}
+	}
+	add(first.owner, 100)
+	add(second.owner, 15)
+	add(debtor.owner, 10) // A manual entry under the user's own nickname.
+	claim(first, debtor.owner, username+"old", 45)
+	claim(first, debtor.owner, username, 25)
+	claim(first, debtor.owner+1, username, 10) // Same nickname, different Telegram ID.
+	check(debtor.owner, label, model.CreditorBalance{CollectorID: first.owner, Amount: 170}, model.CreditorBalance{CollectorID: second.owner, Amount: 15})
+	check(debtor.owner, "", model.CreditorBalance{CollectorID: first.owner, Amount: 70})
+	check(debtor.owner+1, "", model.CreditorBalance{CollectorID: first.owner, Amount: 10})
+	check(debtor.owner+2, "")
+
+	current, err := repo.GetDebtByCollectorAndDebtor(first.ctx, first.owner, label)
+	if err != nil || current == nil {
+		t.Fatal(current, err)
+	}
+	if err := repo.CloseDebt(first.ctx, first.owner, current.DebtId, current.Version); err != nil {
+		t.Fatal(err)
+	}
+	add(first.owner, 5)
+	check(debtor.owner, label, model.CreditorBalance{CollectorID: first.owner, Amount: 50}, model.CreditorBalance{CollectorID: second.owner, Amount: 15})
+}
 
 func TestReceiptListsAndManualDeletion(t *testing.T) {
 	f := claims(t)

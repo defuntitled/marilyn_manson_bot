@@ -16,6 +16,16 @@ func receiptTopic(m *tele.Message) int {
 	return 0
 }
 
+func replyInMessageThread(c tele.Context, text string, opts ...any) error {
+	m := c.Message()
+	if m.ThreadID != 0 && receiptTopic(m) == 0 {
+		// Context.Reply would send the ordinary reply-chain ID as a forum topic.
+		_, err := c.Bot().Reply(m, text, opts...)
+		return err
+	}
+	return c.Reply(text, opts...)
+}
+
 func receiptSource(m *tele.Message, username string) (model.ReceiptSource, bool) {
 	var src model.ReceiptSource
 	if m == nil || m.Chat == nil || m.ID <= 0 || m.Sender == nil || m.Sender.ID <= 0 || m.Sender.IsBot || m.SenderChat != nil {

@@ -27,6 +27,23 @@ const listGroupActive = `SELECT (array_agg(d.debtor_id ORDER BY d.created_ts DES
  JOIN public.debts d ON d.debt_id=i.debt_id
  WHERE r.owner_telegram_id=$1 AND r.chat_id=$2 AND d.collector_id=$1 AND d.status=1
  GROUP BY i.claimed_by_telegram_id ORDER BY label,i.claimed_by_telegram_id`
+
+// Receipt claims follow the Telegram account across nickname changes. Only the
+// remainder of a matching nickname's active balance comes from manual entries.
+const listOwed = `WITH portions AS (
+    SELECT d.collector_id, i.price_minor / 100 AS amount
+    FROM public.receipt_items i JOIN public.debts d ON d.debt_id = i.debt_id
+    WHERE i.claimed_by_telegram_id = $1 AND d.status = 1
+    UNION ALL
+    SELECT d.collector_id, d.amount - COALESCE((
+        SELECT SUM(i.price_minor) / 100 FROM public.receipt_items i WHERE i.debt_id = d.debt_id
+    ), 0) AS amount
+    FROM public.debts d WHERE d.debtor_id = $2 AND d.status = 1
+)
+SELECT collector_id, SUM(amount)::bigint AS total FROM portions
+WHERE collector_id <> $1 AND amount > 0
+GROUP BY collector_id ORDER BY total DESC, collector_id`
+
 const deleteLegacyDebt = `DELETE FROM public.debts WHERE collector_id=$1 AND status=1
  AND encode(sha256(convert_to(debt_id,'UTF8')),'hex')=$2`
 const deleteManualDebt = `DELETE FROM public.debts WHERE collector_id=$1 AND debt_id=$2 AND status=1`

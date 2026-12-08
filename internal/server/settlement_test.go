@@ -19,10 +19,17 @@ type testTelegram struct {
 	worker   receiptWorker
 	calls    []telegramCall
 	failEdit bool
+	profiles map[string]tele.Chat
 }
 
 func settlementBot(t *testing.T) *testTelegram {
 	f := &testTelegram{receiptFixture: fixture(t)}
+	f.registerBot(repository.NewDebtRepo(f.pool), true)
+	return f
+}
+
+func (f *testTelegram) registerBot(debts repository.DebtRepository, receiptsEnabled bool) {
+	t := f.t
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -30,6 +37,17 @@ func settlementBot(t *testing.T) *testTelegram {
 		}
 		method := strings.TrimPrefix(r.URL.Path, "/bottest/")
 		f.calls = append(f.calls, telegramCall{method, req})
+		if method == "getChat" {
+			if profile, ok := f.profiles[req["chat_id"].(string)]; ok {
+				if err := json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": profile}); err != nil {
+					t.Error(err)
+				}
+			} else {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`)
+			}
+			return
+		}
 		if method == "editMessageReplyMarkup" && f.failEdit {
 			f.failEdit = false
 			w.WriteHeader(400)
@@ -52,11 +70,10 @@ func settlementBot(t *testing.T) *testTelegram {
 		t.Fatal(err)
 	}
 	bot.Me = &tele.User{ID: 91, Username: "bill_bot", IsBot: true}
-	register(bot, handlers{repo: repository.NewDebtRepo(f.pool), log: testLog{}})
-	RegisterReceipts(bot, f.store, true)
+	register(bot, handlers{repo: debts, log: testLog{}})
+	RegisterReceipts(bot, f.store, receiptsEnabled)
 	f.bot = bot
 	f.worker = receiptWorker{store: f.store, telegram: bot, ui: botReceiptUI(bot)}
-	return f
 }
 func (f *testTelegram) message(m *tele.Message) {
 	f.calls = nil
@@ -226,7 +243,7 @@ func TestLongDebtList(t *testing.T) {
 	for i := 1; i <= 200; i++ {
 		entries = append(entries, model.DebtListEntry{Nickname: fmt.Sprintf("@user%d", i), Amount: int64(i), Participants: []int64{int64(i)}})
 	}
-	parts := debtListParts(entries)
+	parts := debtListParts("Должны тебе:", entries)
 	if len(parts) < 2 {
 		t.Fatal("expected multiple messages")
 	}
